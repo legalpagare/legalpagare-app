@@ -451,6 +451,12 @@ select.finp option{background:var(--bg2)}
       <div class="lh-sub">Confección de documentos legales · D. Ley 5965/63</div>
     </div>
     <div class="login-body">
+      <div id="lmant" style="display:none;text-align:center">
+        <div style="font-size:40px;margin-bottom:10px">&#128679;</div>
+        <div class="step-title">En mantenimiento</div>
+        <div class="step-sub">Estamos mejorando LegalPagar&eacute; para que sea mucho m&aacute;s r&aacute;pida. Volvemos pronto.</div>
+        <div class="step-sub">La verificaci&oacute;n de pagar&eacute;s por QR sigue funcionando con normalidad.</div>
+      </div>
       <div id="ls1">
         <div class="step-title">Identificación</div>
         <div class="step-sub">Ingresá tu correo Gmail para recibir el código de acceso.</div>
@@ -1091,7 +1097,18 @@ document.addEventListener('DOMContentLoaded', () => {
   initSession();
 });
 
+// MANTENIMIENTO (03/12/2026): app cerrada durante la migracion a Firebase.
+// Para reabrir: false. Volver atras: commit 0351f99.
+const MANTENIMIENTO = true;
+
 async function initSession() {
+  if (MANTENIMIENTO) {
+    document.getElementById('ls1').style.display = 'none';
+    document.getElementById('ls2').style.display = 'none';
+    document.getElementById('lmant').style.display = 'block';
+    showLogin();
+    return;
+  }
   const saved = localStorage.getItem('pg_sess');
   if (saved) {
     try {
