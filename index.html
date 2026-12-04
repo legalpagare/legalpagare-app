@@ -459,24 +459,17 @@ select.finp option{background:var(--bg2)}
       </div>
       <div id="ls1">
         <div class="step-title">Identificación</div>
-        <div class="step-sub">Ingresá tu correo Gmail para recibir el código de acceso.</div>
+        <div class="step-sub" id="ls1-sub">Ingres&aacute; tu correo para recibir el enlace de acceso.</div>
         <input id="inp-email" class="linp" type="email" placeholder="usuario@gmail.com" autocomplete="email" onkeydown="if(event.key==='Enter')sendCode()"/>
-        <button class="lbtn" id="btn-send" onclick="sendCode()">Enviar código</button>
+        <button class="lbtn" id="btn-send" onclick="sendCode()">Enviar enlace</button>
         <div id="lerr1" class="lerr"></div>
       </div>
       <div id="ls2" style="display:none">
-        <div class="step-title">Verificación</div>
-        <div class="step-sub" id="ls2-sub">Ingresá el código de 6 dígitos enviado a tu correo.</div>
-        <div class="otp-wrap">
-          <input class="otp-inp" id="otp0" maxlength="1" type="text" inputmode="numeric"/>
-          <input class="otp-inp" id="otp1" maxlength="1" type="text" inputmode="numeric"/>
-          <input class="otp-inp" id="otp2" maxlength="1" type="text" inputmode="numeric"/>
-          <input class="otp-inp" id="otp3" maxlength="1" type="text" inputmode="numeric"/>
-          <input class="otp-inp" id="otp4" maxlength="1" type="text" inputmode="numeric"/>
-          <input class="otp-inp" id="otp5" maxlength="1" type="text" inputmode="numeric"/>
-        </div>
-        <button class="lbtn" id="btn-verify" onclick="verifyCode()">Ingresar</button>
-        <button class="lbtn-ghost" onclick="backToStep1()">← Cambiar email</button>
+        <div style="font-size:40px;text-align:center;margin-bottom:6px">&#9993;&#65039;</div>
+        <div class="step-title">Revis&aacute; tu correo</div>
+        <div class="step-sub" id="ls2-sub">Te mandamos un enlace de acceso.</div>
+        <div class="step-sub">Abrilo desde este mismo dispositivo y vas a entrar directo. Si no lo ves, mir&aacute; en Spam o Promociones.</div>
+        <button class="lbtn-ghost" onclick="backToStep1()">&larr; Cambiar email</button>
         <div id="lerr2" class="lerr"></div>
       </div>
     </div>
@@ -1067,11 +1060,72 @@ select.finp option{background:var(--bg2)}
 <div id="print-area"></div>
 <div id="report-print-area"></div>
 
+<script type="module">
+// ════════════════════════════════════════════════════════
+//  FIREBASE (migracion 12/2026): login con link magico, lecturas directas de
+//  Firestore y escrituras por funciones Python (repo vresti/legalpagare-backend).
+//  En localhost usa los emuladores (proyecto demo-legalpagare): nunca toca produccion.
+//  Se carga antes que DOMContentLoaded (los modulos son diferidos).
+// ════════════════════════════════════════════════════════
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
+import { getAuth, connectAuthEmulator, sendSignInLinkToEmail, isSignInWithEmailLink,
+         signInWithEmailLink, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
+import { getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, collection, query,
+         where, setDoc, updateDoc } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
+import { getFunctions, connectFunctionsEmulator, httpsCallable } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js';
+
+const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
+const CONFIG = LOCAL
+  ? { apiKey: 'demo-key', projectId: 'demo-legalpagare', authDomain: 'demo-legalpagare.firebaseapp.com' }
+  : { apiKey: 'AIzaSyBAto-q3T-LulfD3XO-Gy62kPvUyxHZqDI', authDomain: 'legalpagare-prod.firebaseapp.com',
+      projectId: 'legalpagare-prod', appId: '1:391699488511:web:5c4c56565603886eb036ca',
+      messagingSenderId: '391699488511' };
+
+const app  = initializeApp(CONFIG);
+const auth = getAuth(app);
+auth.languageCode = 'es';
+const db   = getFirestore(app);
+const fns  = getFunctions(app, 'southamerica-east1');
+if (LOCAL) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(db, '127.0.0.1', 8080);
+  connectFunctionsEmulator(fns, '127.0.0.1', 5001);
+}
+
+window.FB = {
+  LOCAL,
+  // ---- login ----
+  async listo() { await auth.authStateReady(); return auth.currentUser; },
+  email() { return auth.currentUser ? auth.currentUser.email.toLowerCase() : null; },
+  enviarLink(email) {
+    return sendSignInLinkToEmail(auth, email, { url: location.origin + location.pathname, handleCodeInApp: true });
+  },
+  esLinkDeIngreso() { return isSignInWithEmailLink(auth, location.href); },
+  entrarConLink(email) { return signInWithEmailLink(auth, email, location.href); },
+  salir() { return signOut(auth); },
+  // ---- lecturas ----
+  async leer(col, id) {
+    const s = await getDoc(doc(db, col, String(id)));
+    return s.exists() ? s.data() : null;
+  },
+  async buscar(col, filtros) {
+    const conds = (filtros || []).map(f => where(f[0], '==', f[1]));
+    const s = await getDocs(conds.length ? query(collection(db, col), ...conds) : collection(db, col));
+    return s.docs.map(d => d.data());
+  },
+  // ---- escrituras directas (solo admin; las reglas lo controlan) ----
+  escribir(col, id, datos) { return setDoc(doc(db, col, String(id)), datos); },
+  actualizar(col, id, datos) { return updateDoc(doc(db, col, String(id)), datos); },
+  // ---- funciones Python ----
+  async llamar(nombre, datos) { return (await httpsCallable(fns, nombre)(datos || {})).data; }
+};
+</script>
+
 <script>
 // ════════════════════════════════════════════════════════
-//  CONFIGURACIÓN  —  reemplazá con tu URL de Apps Script
+//  CONFIGURACIÓN
 // ════════════════════════════════════════════════════════
-const API_URL = 'https://script.google.com/macros/s/AKfycbx919bs0SGh5BsOg0MJeDIdgtUvGkmSxFSwk0JaxmvYlsPYU3IXK0zZQb4iMTnKviS7/exec';
+// El backend es Firebase (ver el módulo de arriba). El GAS quedó congelado como vuelta atrás.
 
 // ════════════════════════════════════════════════════════
 //  ESTADO GLOBAL
@@ -1092,14 +1146,16 @@ let ESPACIO    = null;        // Email del titular (null = cuenta propia)
 //  INIT
 // ════════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', () => {
-  initOTP();
   setDefaultDates();
   initSession();
 });
 
 // MANTENIMIENTO (03/12/2026): app cerrada durante la migracion a Firebase.
-// Para reabrir: false. Volver atras: commit 0351f99.
-const MANTENIMIENTO = true;
+// Para cerrar: true. En la rama firebase queda abierta para probar contra los emuladores.
+const MANTENIMIENTO = false;
+
+// Email guardado al pedir el link, para completar el ingreso al volver del correo
+const LS_EMAIL_LINK = 'pg_email_link';
 
 async function initSession() {
   if (MANTENIMIENTO) {
@@ -1109,31 +1165,75 @@ async function initSession() {
     showLogin();
     return;
   }
-  const saved = localStorage.getItem('pg_sess');
-  if (saved) {
-    try {
-      const o = JSON.parse(saved);
-      if (o.token && o.user) {
-        SESSION = o;
-        showLoading('Verificando sesión...');
-        const check = await api({action:'getUser', token:o.token});
-        hideLoading();
-        if (check.ok) {
-          SESSION.user = check.user;
-          localStorage.setItem('pg_sess', JSON.stringify(SESSION));
-          showApp();
-          return;
-        }
-        // Token expirado o inválido
-        SESSION = null;
-        localStorage.removeItem('pg_sess');
-        toast('Sesión expirada. Ingresá de nuevo.','inf');
-      }
-    } catch(e) {
-      localStorage.removeItem('pg_sess');
-    }
+  localStorage.removeItem('pg_sess'); // sesiones del sistema viejo (GAS): ya no sirven
+  if (!window.FB) {
+    showLogin();
+    showErr('lerr1', 'No se pudo cargar el sistema. Revisá tu conexión y recargá la página.');
+    return;
   }
+  // ¿Venimos del enlace del correo?
+  if (FB.esLinkDeIngreso()) {
+    const email = localStorage.getItem(LS_EMAIL_LINK);
+    if (!email) {
+      // Abrió el enlace en otro dispositivo o navegador: pedimos el correo para confirmar
+      showLogin();
+      LINK_PENDIENTE = true;
+      document.getElementById('ls1-sub').textContent = 'Confirmá tu correo para terminar de ingresar.';
+      document.getElementById('btn-send').textContent = 'Ingresar';
+      return;
+    }
+    await completarIngreso(email);
+    return;
+  }
+  showLoading('Verificando sesión...');
+  const u = await FB.listo();
+  hideLoading();
+  if (u) { await entrar(); return; }
   showLogin();
+}
+
+let LINK_PENDIENTE = false;
+
+async function completarIngreso(email) {
+  showLoading('Ingresando...');
+  try {
+    await FB.entrarConLink(email);
+    localStorage.removeItem(LS_EMAIL_LINK);
+    history.replaceState(null, '', location.pathname); // saca el código del enlace de la barra
+    LINK_PENDIENTE = false;
+    hideLoading();
+    await entrar();
+  } catch (err) {
+    hideLoading();
+    history.replaceState(null, '', location.pathname);
+    LINK_PENDIENTE = false;
+    showLogin();
+    backToStep1();
+    const vencido = err && /expired|invalid-action-code|invalid-email/.test(err.code || '');
+    showErr('lerr1', vencido
+      ? 'El enlace venció o ya se usó. Pedí uno nuevo.'
+      : 'No se pudo ingresar con ese enlace. Pedí uno nuevo.');
+  }
+}
+
+// Con la sesión de Firebase ya abierta: busca la ficha del usuario y abre la app
+async function entrar() {
+  const email = FB.email();
+  showLoading('Cargando tu cuenta...');
+  let ficha = null;
+  try { ficha = await FB.leer('usuarios', email); }
+  catch (err) { hideLoading(); await FB.salir(); showLogin(); showErr('lerr1', mensajeError(err)); return; }
+  hideLoading();
+  if (!ficha) { abrirRegistro(email); return; }
+  if (!ficha.activo) {
+    await FB.salir(); showLogin();
+    showErr('lerr1', 'Tu cuenta está desactivada. Contactá al administrador.');
+    return;
+  }
+  const user = mkUserFB(ficha);
+  // token: lo siguen pasando las pantallas a api(); con Firebase no se usa
+  SESSION = { token: 'firebase', user, realUser: user, realEmail: email };
+  showApp();
 }
 
 function setDefaultDates() {
@@ -1142,33 +1242,6 @@ function setDefaultDates() {
   const d = new Date(); d.setDate(1); d.setMonth(d.getMonth()+1);
   fechaSet('f-vtoIni', fechaISO(d));
 }
-
-// ════════════════════════════════════════════════════════
-//  OTP
-// ════════════════════════════════════════════════════════
-function initOTP() {
-  const inputs = document.querySelectorAll('.otp-inp');
-  inputs.forEach((inp, idx) => {
-    inp.addEventListener('input', e => {
-      const v = e.target.value.replace(/\D/g,'');
-      e.target.value = v.slice(0,1);
-      e.target.classList.toggle('filled', v.length > 0);
-      if (v && idx < 5) inputs[idx+1].focus();
-      if (getOTP().length === 6) verifyCode();
-    });
-    inp.addEventListener('keydown', e => {
-      if (e.key==='Backspace' && !inp.value && idx>0) { inputs[idx-1].focus(); inputs[idx-1].value=''; inputs[idx-1].classList.remove('filled'); }
-    });
-    inp.addEventListener('paste', e => {
-      e.preventDefault();
-      const p = (e.clipboardData.getData('text')||'').replace(/\D/g,'').slice(0,6);
-      p.split('').forEach((c,i) => { if(inputs[i]){inputs[i].value=c;inputs[i].classList.add('filled')} });
-      if (p.length >= 6) verifyCode(); else if (inputs[p.length]) inputs[p.length].focus();
-    });
-  });
-}
-function getOTP() { return Array.from(document.querySelectorAll('.otp-inp')).map(i=>i.value).join(''); }
-function clearOTP(){ document.querySelectorAll('.otp-inp').forEach(i=>{i.value='';i.classList.remove('filled')}); }
 
 // ════════════════════════════════════════════════════════
 //  SCREENS
@@ -1215,38 +1288,41 @@ function finalizarShowApp() {
 // ════════════════════════════════════════════════════════
 //  AUTH
 // ════════════════════════════════════════════════════════
+// Pide el enlace de acceso por correo (o, si se abrió el enlace en otro dispositivo, completa el ingreso)
 async function sendCode(){
-  const email = document.getElementById('inp-email').value.trim();
+  const email = document.getElementById('inp-email').value.trim().toLowerCase();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ showErr('lerr1','Ingresá un email válido'); return; }
-  hideErr('lerr1'); setBtnLoading('btn-send',true);
-  const r = await api({action:'sendCode',email});
+  hideErr('lerr1');
+  if (LINK_PENDIENTE) { await completarIngreso(email); return; }
+  setBtnLoading('btn-send',true);
+  try {
+    await FB.enviarLink(email);
+    localStorage.setItem(LS_EMAIL_LINK, email);
+  } catch (err) {
+    setBtnLoading('btn-send',false);
+    showErr('lerr1', mensajeError(err));
+    return;
+  }
   setBtnLoading('btn-send',false);
-  if (!r.ok && r.needsRegister){ abrirRegistro(email); return; }
-  if (!r.ok){ showErr('lerr1',r.error); return; }
-  document.getElementById('ls2-sub').textContent = 'Código enviado a ' + email + '. Ingresalo a continuación.';
+  document.getElementById('ls2-sub').textContent = 'Te mandamos un enlace de acceso a ' + email + '.';
   document.getElementById('ls1').style.display='none';
   document.getElementById('ls2').style.display='block';
-  setTimeout(()=>document.getElementById('otp0').focus(),100);
 }
-function backToStep1(){ clearOTP(); hideErr('lerr2'); document.getElementById('ls2').style.display='none'; document.getElementById('ls1').style.display='block'; }
-async function verifyCode(){
-  const code = getOTP(); if (code.length<6) return;
-  const email = document.getElementById('inp-email').value.trim();
-  hideErr('lerr2'); setBtnLoading('btn-verify',true);
-  const r = await api({action:'verifyCode',email,code});
-  setBtnLoading('btn-verify',false);
-  if (!r.ok){ clearOTP(); document.getElementById('otp0').focus(); showErr('lerr2',r.error); return; }
-  SESSION = {token:r.token,user:r.user};
-  localStorage.setItem('pg_sess',JSON.stringify(SESSION));
-  showApp();
+function backToStep1(){
+  hideErr('lerr2');
+  document.getElementById('ls2').style.display='none';
+  document.getElementById('ls1').style.display='block';
+  document.getElementById('ls1-sub').textContent = 'Ingresá tu correo para recibir el enlace de acceso.';
+  document.getElementById('btn-send').textContent = 'Enviar enlace';
 }
-function logout(){
+async function logout(){
   SESSION=null; ESPACIO=null; COB_DATA=null;
   localStorage.removeItem('pg_sess'); localStorage.removeItem('pg_espacio');
   ALL_LOTES=[]; CURR_LOTE=null; CURR_SERIE=[]; FILTER='TODOS';
+  try { await FB.salir(); } catch(e) {}
   showLogin();
-  document.getElementById('ls1').style.display='block'; document.getElementById('ls2').style.display='none';
-  document.getElementById('inp-email').value=''; clearOTP();
+  backToStep1();
+  document.getElementById('inp-email').value='';
   toast('Sesión cerrada','inf');
 }
 
@@ -1322,7 +1398,6 @@ async function loadStats(){
     if (r.vencimiento!==undefined)        SESSION.user.vencimiento=r.vencimiento;
     if (r.suscripcionVencida!==undefined) SESSION.user.suscripcionVencida=r.suscripcionVencida;
     if (r.diasRestantes!==undefined)      SESSION.user.diasRestantes=r.diasRestantes;
-    localStorage.setItem('pg_sess',JSON.stringify(SESSION));
     checkVencimiento(SESSION.user);
   }
 }
@@ -1605,7 +1680,6 @@ async function saveLote(){
       if (r.cupo !== undefined && r.cupoUsado !== undefined) {
         SESSION.user.cupo = r.cupo;
         SESSION.user.cupoUsado = r.cupoUsado;
-        localStorage.setItem('pg_sess', JSON.stringify(SESSION));
         updateCupo(r.cupo, r.cupoUsado);
       }
       const cupoRestante = (SESSION.user.cupo - SESSION.user.cupoUsado);
@@ -2244,31 +2318,191 @@ async function generarReportePDF(){
 // ════════════════════════════════════════════════════════
 //  API
 // ════════════════════════════════════════════════════════
+// Las pantallas siguen llamando a api({action:...}) como cuando el backend era el GAS.
+// Acá cada acción se resuelve contra Firebase y la respuesta sale con la MISMA forma que daba
+// el GAS (mismos nombres de campo, fechas 'dd/mm/aaaa hh:mm' en hora argentina), así las
+// pantallas y mkPagareHTML no se tocan. Diferencia buscada: 'orden' sale siempre como texto
+// (el GAS lo mandaba como número y el buscador y ocultarOp lo comparaban como texto).
 async function api(params){
   try {
-    // OPT: inyectar espacio de trabajo en todas las llamadas autenticadas
-    if (ESPACIO && params.token && !params.espacio) {
-      params.espacio = ESPACIO;
-    }
-    // Usar POST para payloads grandes
-    if (params.action === 'sendPrivEmail' || params.action === 'saveTemplate' || params.action === 'generarDocumento') {
-      const res = await fetch(API_URL, {
-        method  : 'POST',
-        redirect: 'follow',
-        body    : JSON.stringify(params)
-      });
-      const txt = await res.text();
-      try { return JSON.parse(txt); }
-      catch { const m=txt.match(/\{[\s\S]*\}/); if(m) return JSON.parse(m[0]); throw new Error('Respuesta inválida'); }
-    }
-    // GET para el resto
-    const url = API_URL+'?'+new URLSearchParams(params).toString();
-    const res = await fetch(url,{redirect:'follow'});
-    const txt = await res.text();
-    try { return JSON.parse(txt); }
-    catch { const m=txt.match(/\{[\s\S]*\}/); if(m) return JSON.parse(m[0]); throw new Error('Respuesta inválida'); }
-  } catch(err){ return {ok:false,error:err.message}; }
+    if (ESPACIO && params.token && !params.espacio) params.espacio = ESPACIO;
+    const fn = API_FB[params.action];
+    if (!fn) return { ok:false, error:'Esta función todavía no está disponible en el sistema nuevo.' };
+    if (!FB.email()) return { ok:false, error:'Sesión inválida o expirada.' };
+    return await fn(params);
+  } catch(err){ return { ok:false, error: mensajeError(err) }; }
 }
+
+// Error de Firebase -> mensaje para el usuario. Las funciones Python ya mandan el texto en castellano.
+function mensajeError(err) {
+  const crudo = String((err && err.code) || '');
+  // Firestore manda sus códigos sin prefijo y en inglés; las funciones ('functions/...') ya en castellano
+  if (crudo === 'permission-denied') return 'No tenés permiso para ver estos datos.';
+  const c = crudo.replace(/^(functions|auth)\//, '');
+  if (c === 'unavailable' || c === 'network-request-failed' || c === 'deadline-exceeded')
+    return 'Sin conexión con el servidor. Probá de nuevo en unos segundos.';
+  if (c === 'invalid-email') return 'Ingresá un email válido';
+  if (c === 'quota-exceeded' || c === 'too-many-requests') return 'Demasiados intentos. Esperá unos minutos.';
+  return (err && err.message) || 'Error desconocido';
+}
+
+const TZ_AR = 'America/Argentina/Buenos_Aires';
+// Fecha en hora argentina, por partes {d,m,a,h,min}
+function partesAR(fecha) {
+  const p = {};
+  new Intl.DateTimeFormat('es-AR', { timeZone: TZ_AR, day:'2-digit', month:'2-digit', year:'numeric',
+    hour:'2-digit', minute:'2-digit', hourCycle:'h23' })
+    .formatToParts(fecha).forEach(x => { p[x.type] = x.value; });
+  return { d: p.day, m: p.month, a: p.year, h: p.hour, min: p.minute };
+}
+function aFecha(v) { return !v ? null : (v.toDate ? v.toDate() : new Date(v)); }
+// Como fmtDate del GAS: 'dd/MM/yyyy HH:mm'
+function fmtFB(v) {
+  const f = aFecha(v); if (!f || isNaN(f)) return '';
+  const p = partesAR(f); return p.d + '/' + p.m + '/' + p.a + ' ' + p.h + ':' + p.min;
+}
+// Ficha de Firestore -> mismo objeto que mkUser del GAS (vencimiento, días restantes)
+function mkUserFB(f) {
+  const esAdmin = f.esAdmin === true;
+  let vencimiento = null, suscripcionVencida = false, diasRestantes = null;
+  const v = aFecha(f.vencimiento);
+  if (!esAdmin && v && !isNaN(v)) {
+    const pv = partesAR(v), ph = partesAR(new Date());
+    vencimiento = pv.d + '/' + pv.m + '/' + pv.a;
+    diasRestantes = Math.round((Date.UTC(pv.a, pv.m - 1, pv.d) - Date.UTC(ph.a, ph.m - 1, ph.d)) / 86400000);
+    suscripcionVencida = diasRestantes < 0;
+  }
+  return {
+    email: String(f.email || '').trim(), nombre: String(f.nombre || '').trim(),
+    cupo: parseInt(f.cupo) || 0, cupoUsado: parseInt(f.cupoUsado) || 0,
+    activo: f.activo === true, esAdmin, esPro: esAdmin || f.esPro === true,
+    vencimiento, suscripcionVencida, diasRestantes
+  };
+}
+
+// Quién opera: email efectivo (titular del espacio) y si ve todo (admin en su propia cuenta)
+function ctxFB(p) {
+  const real = FB.email();
+  const email = (p.espacio || real).toLowerCase();
+  return { real, email, verTodo: !!(SESSION && SESSION.realUser && SESSION.realUser.esAdmin) && email === real };
+}
+// Operaciones visibles (sin OCULTO) del espacio, o todas si es admin
+async function opsVisibles(c) {
+  const ops = await FB.buscar('operaciones', c.verTodo ? [] : [['email', c.email]]);
+  return ops.filter(o => String(o.estado || '').trim().toUpperCase() !== 'OCULTO');
+}
+async function fichaDe(email) {
+  const f = await FB.leer('usuarios', email);
+  if (!f) throw new Error('Usuario no encontrado');
+  return mkUserFB(f);
+}
+
+const API_FB = {
+  async getUser(p) {
+    const c = ctxFB(p);
+    return { ok:true, user: await fichaDe(c.email), espacio: c.email, realEmail: c.real };
+  },
+
+  async getStats(p) {
+    const c = ctxFB(p);
+    const [ops, u] = await Promise.all([opsVisibles(c), fichaDe(c.email)]);
+    const pendiente = ops.filter(o => String(o.estado).trim() === 'PENDIENTE').length;
+    const impreso   = ops.filter(o => String(o.estado).trim() === 'IMPRESO').length;
+    return { ok:true, pendiente, impreso, total: pendiente + impreso, cupo: u.cupo, cupoUsado: u.cupoUsado,
+             vencimiento: u.vencimiento, suscripcionVencida: u.suscripcionVencida, diasRestantes: u.diasRestantes };
+  },
+
+  async getLotes(p) {
+    const c = ctxFB(p);
+    let ops = await opsVisibles(c);
+    const estado = p.estado || 'TODOS';
+    if (estado !== 'TODOS') ops = ops.filter(o => String(o.estado).trim() === estado);
+    if (p.emailFlt && c.verTodo) ops = ops.filter(o => String(o.email).includes(p.emailFlt.toLowerCase().trim()));
+    ops.sort((a, b) => (a.orden || 0) - (b.orden || 0));
+    const u = SESSION.user;
+    if (!c.verTodo && !u.esAdmin && !u.esPro && ops.length > 20) ops = ops.slice(-20); // FREE: sus 20 más nuevas
+    return { ok:true, lotes: ops.map(o => ({
+      orden: String(o.orden), fecha: fmtFB(o.fechaCreacion), email: o.email, estado: String(o.estado).trim(),
+      fechaImpresion: fmtFB(o.fechaImpresion), fechaFirma: fmtFB(o.fechaFirma), modo: o.modo,
+      deudor: o.deudor, acreedor: o.acreedor, fechaVtoInic: o.fechaVtoInic || '', moneda: o.moneda,
+      montoTotal: o.montoTotal, cantCuotas: o.cantCuotas
+    })) };
+  },
+
+  async getLote(p) {
+    if (!p.orden) return { ok:false, error:'Orden requerida' };
+    let o;
+    try { o = await FB.leer('operaciones', parseInt(p.orden)); }
+    catch (err) { if (String(err.code).includes('permission-denied')) return { ok:false, error:'Acceso denegado' }; throw err; }
+    if (!o) return { ok:false, error:'Lote no encontrado' };
+    return { ok:true, lote: {
+      orden: String(o.orden), fecha: fmtFB(o.fechaCreacion), email: o.email, estado: String(o.estado).trim(),
+      fechaImpresion: fmtFB(o.fechaImpresion), modo: o.modo, deudor: o.deudor, acreedor: o.acreedor,
+      fechaVtoInic: o.fechaVtoInic || '', moneda: o.moneda, lugarEmision: o.lugarEmision,
+      fechaEmision: o.fechaEmision || '', valRecibido: o.valRecibido, lugarPago: o.lugarPago,
+      montoTotal: o.montoTotal, cuotaFija: o.cuotaFija, cantCuotas: o.cantCuotas, sistemaFin: o.sistemaFin,
+      tipoTasa: o.tipoTasa, tasa: o.tasa, emailDeudor: o.emailDeudor || '', emailAcreedor: o.emailAcreedor || '',
+      hash: o.hash || '', tipoDoc: o.tipoDoc || '', nroDoc: o.nroDoc || '', fechaFirma: fmtFB(o.fechaFirma)
+    } };
+  },
+
+  async getCobranzas(p) {
+    const c = ctxFB(p);
+    const filtros = c.verTodo ? [] : [['email', c.email]];
+    const orden = String(p.orden || '').trim();
+    if (orden) filtros.push(['orden', parseInt(orden)]);
+    const cobs = await FB.buscar('cobranzas', filtros);
+    cobs.sort((a, b) => (a.id || 0) - (b.id || 0));
+    return { ok:true, cobranzas: cobs.map(x => ({
+      id: x.id, orden: x.orden, nroPagare: x.nroPagare, fechaCobro: fmtFB(x.fechaCobro), monto: x.montoCobrado,
+      moneda: x.moneda, email: x.email, deudor: x.deudor, acreedor: x.acreedor
+    })) };
+  },
+
+  async getEspacios(p) {
+    const real = FB.email();
+    const espacios = [];
+    const mia = await FB.leer('usuarios', real);
+    if (mia) espacios.push({ email: real, nombre: String(mia.nombre || '').trim(), propio: true });
+    const colabs = await FB.buscar('colaboradores', [['emailColaborador', real], ['activo', true]]);
+    for (const col of colabs) {
+      const tit = String(col.emailTitular || '').toLowerCase();
+      if (espacios.some(e => e.email === tit)) continue;
+      const f = await FB.leer('usuarios', tit).catch(() => null);
+      if (f) espacios.push({ email: tit, nombre: String(f.nombre || '').trim(), propio: false });
+    }
+    return { ok:true, espacios };
+  },
+
+  async getColaboradores(p) {
+    const c = ctxFB(p);
+    if (c.email !== c.real && !SESSION.realUser.esAdmin)
+      return { ok:false, error:'Solo el titular puede gestionar colaboradores' };
+    const cols = await FB.buscar('colaboradores', [['emailTitular', c.email]]);
+    return { ok:true, colaboradores: cols.map((x, i) => ({
+      fila: i, email: String(x.emailColaborador || '').toLowerCase(), fechaAlta: fmtFB(x.fechaAlta), activo: x.activo === true
+    })) };
+  },
+
+  async getTDocumentos() {
+    const tipos = (await FB.buscar('tdocumentos')).filter(t => t.sigla)
+      .sort((a, b) => (a.posicion || 0) - (b.posicion || 0))
+      .map(t => ({ sigla: String(t.sigla).trim(), nombre: String(t.nombre || '').trim() }));
+    return { ok:true, tipos: tipos.length ? tipos : [
+      { sigla:'DNI',  nombre:'Documento Nacional de Identidad' },
+      { sigla:'CUIT', nombre:'Clave Única de Identificación Tributaria' },
+      { sigla:'CUIL', nombre:'Clave Única de Identificación Laboral' },
+      { sigla:'PAS',  nombre:'Pasaporte' } ] };
+  },
+
+  // Registro: el usuario ya entró con el link; la función crea su ficha con 5 créditos
+  async registerUser(p) {
+    const r = await FB.llamar('registrarse', { nombre: p.nombre });
+    return { ok:true, ...r };
+  }
+  // PRÓXIMA PARTE: escrituras (saveLote, markPrinted, markSigned, hideOp, registrarCobro,
+  // colaboradores, sendPrivEmail, upgradeRequest) y ABM de usuarios del admin.
+};
 
 // ════════════════════════════════════════════════════════
 //  MODAL / LOADING / TOAST
@@ -3612,9 +3846,11 @@ function abrirRegistro(email) {
   setTimeout(()=>document.getElementById('reg-nombre').focus(), 150);
 }
 
-function cerrarRegistro() {
+// Cancelar el registro: cierra también la sesión de Firebase (entró con el link pero no tiene ficha)
+async function cerrarRegistro(yaRegistrado) {
   document.getElementById('register-overlay').classList.remove('show');
   _emailPendienteRegistro = '';
+  if (!yaRegistrado) { try { await FB.salir(); } catch(e) {} showLogin(); backToStep1(); }
 }
 
 async function confirmarRegistro() {
@@ -3631,19 +3867,9 @@ async function confirmarRegistro() {
 
   if (!r.ok) { showErr('reg-err', r.error); return; }
 
-  cerrarRegistro();
-  // Ahora enviar el código normalmente
-  setBtnLoading('btn-send', true);
-  const r2 = await api({ action:'sendCode', email:_emailPendienteRegistro });
-  setBtnLoading('btn-send', false);
-  if (!r2.ok) { showErr('lerr1', r2.error); return; }
-
-  document.getElementById('ls2-sub').textContent =
-    '¡Cuenta creada! Código enviado a ' + _emailPendienteRegistro + '.';
-  document.getElementById('ls1').style.display = 'none';
-  document.getElementById('ls2').style.display = 'block';
-  setTimeout(()=>document.getElementById('otp0').focus(), 100);
+  cerrarRegistro(true);
   toast('✓ Cuenta creada con 5 créditos. ¡Bienvenido!', 'ok');
+  await entrar();
 }
 
 // ════════════════════════════════════════════════════════
