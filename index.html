@@ -1671,7 +1671,13 @@ async function saveLote(){
         cantCuotas  : lote.cantCuotas||n,
         sistemaFin  : lote.sistemaFin||'',
         tipoTasa    : lote.tipoTasa||'',
-        tasa        : lote.tasa||0
+        tasa        : lote.tasa||0,
+        // FIX (migracion 12/2026): antes no se mandaban y quedaban vacios en todas las
+        // operaciones; por eso el email del Sello nunca le llegaba al deudor ni al acreedor.
+        tipoDoc      : lote.tipoDoc||'',
+        nroDoc       : lote.nroDoc||'',
+        emailDeudor  : lote.emailDeudor||'',
+        emailAcreedor: lote.emailAcreedor||''
       };
       const r = await api(params);
       hideLoading();
@@ -2336,14 +2342,24 @@ async function api(params){
 // Error de Firebase -> mensaje para el usuario. Las funciones Python ya mandan el texto en castellano.
 function mensajeError(err) {
   const crudo = String((err && err.code) || '');
-  // Firestore manda sus códigos sin prefijo y en inglés; las funciones ('functions/...') ya en castellano
+  // El SDK agrega el código HTTP al final del mensaje ("... [503]"): se saca
+  const msg = String((err && err.message) || '').replace(/\s*\[\d+\]\s*$/, '');
+  const SIN_RED = 'Sin conexión con el servidor. Probá de nuevo en unos segundos.';
+  // Funciones Python: el mensaje ya viene en castellano, salvo los errores genéricos del servidor
+  if (crudo.startsWith('functions/')) {
+    if (crudo === 'functions/internal' || !msg || /^[a-z-]+$/i.test(msg))
+      return 'Error del servidor. Probá de nuevo; si sigue, avisá al administrador.';
+    return msg;
+  }
+  // Login (Firebase Auth): mensajes en inglés, se traducen los habituales
+  if (crudo === 'auth/invalid-email') return 'Ingresá un email válido';
+  if (crudo === 'auth/network-request-failed') return SIN_RED;
+  if (crudo === 'auth/quota-exceeded' || crudo === 'auth/too-many-requests') return 'Demasiados intentos. Esperá unos minutos.';
+  if (crudo.startsWith('auth/')) return 'No se pudo completar el ingreso. Probá de nuevo.';
+  // Firestore: códigos sin prefijo, en inglés
   if (crudo === 'permission-denied') return 'No tenés permiso para ver estos datos.';
-  const c = crudo.replace(/^(functions|auth)\//, '');
-  if (c === 'unavailable' || c === 'network-request-failed' || c === 'deadline-exceeded')
-    return 'Sin conexión con el servidor. Probá de nuevo en unos segundos.';
-  if (c === 'invalid-email') return 'Ingresá un email válido';
-  if (c === 'quota-exceeded' || c === 'too-many-requests') return 'Demasiados intentos. Esperá unos minutos.';
-  return (err && err.message) || 'Error desconocido';
+  if (crudo === 'unavailable' || crudo === 'deadline-exceeded') return SIN_RED;
+  return msg || 'Error desconocido';
 }
 
 const TZ_AR = 'America/Argentina/Buenos_Aires';
@@ -2499,10 +2515,91 @@ const API_FB = {
   async registerUser(p) {
     const r = await FB.llamar('registrarse', { nombre: p.nombre });
     return { ok:true, ...r };
+  },
+
+  // ---------- escrituras: funciones Python (créditos, Sello, emails) ----------
+  async saveLote(p) {
+    const datos = {};
+    ['modo','deudor','acreedor','fechaVtoInic','moneda','lugarEmision','fechaEmision','valRecibido',
+     'lugarPago','montoTotal','cuotaFija','cantCuotas','sistemaFin','tipoTasa','tasa',
+     'tipoDoc','nroDoc','emailDeudor','emailAcreedor'].forEach(k => { datos[k] = p[k]; });
+    const r = await llamarFB('guardarOperacion', p, datos);
+    return { ...r, orden: String(r.orden) };
+  },
+  async markPrinted(p) { return llamarFB('marcarImpresa', p, { orden: p.orden }); },
+  async markSigned(p) {
+    const r = await llamarFB('marcarFirmada', p, { orden: p.orden });
+    return { ...r, fechaFirma: fmtFB(new Date()) };
+  },
+  async hideOp(p) { return llamarFB('ocultarOperacion', p, { orden: p.orden }); },
+  async registrarCobro(p) { return llamarFB('registrarCobro', p, { orden: p.orden, pagares: p.pagares }); },
+  async addColaborador(p) { return llamarFB('agregarColaborador', p, { emailColab: p.emailColab }); },
+  async removeColaborador(p) { return llamarFB('quitarColaborador', p, { emailColab: p.emailColab }); },
+  async sendPrivEmail(p) { return llamarFB('enviarPrivado', p, { tipo: p.tipo, orden: p.orden }); },
+  async upgradeRequest(p) { return llamarFB('pedirUpgrade', p, { feature: p.feature }); },
+
+  // ---------- ABM de usuarios (solo admin; las reglas de Firestore lo controlan) ----------
+  // 'fila' se conserva para las pantallas: >= 2 es edición, vacío es alta (como en el GAS)
+  async getUsuarios() {
+    if (!SESSION.realUser.esAdmin) return { ok:false, error:'Acceso denegado' };
+    const us = (await FB.buscar('usuarios')).sort((a, b) => String(a.email).localeCompare(String(b.email)));
+    USUARIOS_FB = us.map((u, i) => ({
+      fila: i + 2, email: String(u.email || '').trim(), nombre: String(u.nombre || '').trim(),
+      cupo: parseInt(u.cupo) || 0, cupoUsado: parseInt(u.cupoUsado) || 0, activo: u.activo === true,
+      esAdmin: u.esAdmin === true, esPro: u.esPro === true, vencimiento: isoAR(u.vencimiento)
+    }));
+    return { ok:true, usuarios: USUARIOS_FB };
+  },
+  async saveUsuario(p) {
+    if (!SESSION.realUser.esAdmin) return { ok:false, error:'Acceso denegado' };
+    const email = String(p.email || '').trim().toLowerCase();
+    const nombre = String(p.nombre || '').trim();
+    if (!email || !nombre) return { ok:false, error:'Email y nombre requeridos' };
+    const datos = {
+      email, nombre, cupo: parseInt(p.cupo) || 0,
+      activo: p.activo !== false && p.activo !== 'false',
+      esAdmin: p.esAdmin === true || p.esAdmin === 'true',
+      esPro: p.esPro === true || p.esPro === 'true',
+      vencimiento: p.vencimiento ? new Date(p.vencimiento + 'T00:00:00-03:00') : null
+    };
+    if (parseInt(p.fila) >= 2) {
+      await FB.actualizar('usuarios', email, datos); // cupoUsado no se toca
+      return { ok:true, accion:'editado' };
+    }
+    if (await FB.leer('usuarios', email)) return { ok:false, error:'El email ya está registrado' };
+    await FB.escribir('usuarios', email, { ...datos, cupoUsado: 0, fechaAlta: new Date() });
+    return { ok:true, accion:'creado' };
+  },
+  async toggleUsuario(p) {
+    if (!SESSION.realUser.esAdmin) return { ok:false, error:'Acceso denegado' };
+    const email = String(p.email || '').trim().toLowerCase();
+    if (email === FB.email()) return { ok:false, error:'No podés desactivarte a vos mismo' };
+    const u = await FB.leer('usuarios', email);
+    if (!u) return { ok:false, error:'Usuario no encontrado' };
+    await FB.actualizar('usuarios', email, { activo: !u.activo });
+    return { ok:true, nuevoEstado: !u.activo };
   }
-  // PRÓXIMA PARTE: escrituras (saveLote, markPrinted, markSigned, hideOp, registrarCobro,
-  // colaboradores, sendPrivEmail, upgradeRequest) y ABM de usuarios del admin.
 };
+
+// Módulo Documentos: quedó fuera de la migración (decisión de Victor, 03/12/2026)
+['getTemplates','saveTemplate','deleteTemplate','crearDoc','importDoc','generarDocumento'].forEach(a => {
+  API_FB[a] = async () => ({ ok:false, error:'El módulo Documentos no está disponible por ahora.' });
+});
+
+let USUARIOS_FB = [];
+
+// Llama a una función Python con el espacio de trabajo (truco de colaboradores) y devuelve {ok:true,...}
+async function llamarFB(nombre, p, datos) {
+  if (p.espacio) datos.espacio = p.espacio;
+  const r = await FB.llamar(nombre, datos);
+  return { ok:true, ...(r || {}) };
+}
+
+// Fecha -> 'aaaa-mm-dd' en hora argentina (como el GAS en getUsuarios)
+function isoAR(v) {
+  const f = aFecha(v); if (!f || isNaN(f)) return '';
+  const p = partesAR(f); return p.a + '-' + p.m + '-' + p.d;
+}
 
 // ════════════════════════════════════════════════════════
 //  MODAL / LOADING / TOAST
