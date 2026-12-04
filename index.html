@@ -1987,6 +1987,9 @@ function mkPagareObj(s, i, total, lote){
     deudorNombre  : (()=>{ const p=(lote.deudor||'').split('|||'); return p[0]||''; })(),
     deudorDom     : (()=>{ const p=(lote.deudor||'').split('|||'); return p[1]||''; })(),
     deudorLoc     : (()=>{ const p=(lote.deudor||'').split('|||'); return p[2]||''; })(),
+    // Documento del deudor: mkPagareHTML ya tenia la fila, pero nunca le llegaba el dato (12/2026)
+    tipoDoc       : lote.tipoDoc||'',
+    nroDoc        : lote.nroDoc||'',
     valRecibido  : lote.valRecibido||'',
     lugarPago    : lote.lugarPago||'',
     hash         : lote.hash||'',
