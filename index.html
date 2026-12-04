@@ -910,6 +910,10 @@ select.finp option{background:var(--bg2)}
             <input class="abm-inp" id="abm-cupo" type="number" min="0" placeholder="20"/>
           </div>
           <div class="abm-fg">
+            <label class="abm-lbl">Cr&eacute;ditos usados</label>
+            <input class="abm-inp" id="abm-usados" type="number" min="0" placeholder="0" title="Corregir solo si hubo un error en el conteo"/>
+          </div>
+          <div class="abm-fg">
             <label class="abm-lbl">Vencimiento</label>
             <div class="fecha-wrap">
               <input class="abm-inp fecha-txt" id="abm-venc-txt" type="text" inputmode="numeric" maxlength="10" placeholder="dd/mm/aaaa" autocomplete="off" oninput="fechaTxtInput('abm-venc',event)" onblur="fechaTxtBlur('abm-venc')"/>
@@ -1068,7 +1072,7 @@ select.finp option{background:var(--bg2)}
 //  Se carga antes que DOMContentLoaded (los modulos son diferidos).
 // ════════════════════════════════════════════════════════
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
-import { getAuth, connectAuthEmulator, sendSignInLinkToEmail, isSignInWithEmailLink,
+import { getAuth, connectAuthEmulator, isSignInWithEmailLink,
          signInWithEmailLink, signOut } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import { getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, collection, query,
          where, setDoc, updateDoc } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
@@ -1097,8 +1101,12 @@ window.FB = {
   // ---- login ----
   async listo() { await auth.authStateReady(); return auth.currentUser; },
   email() { return auth.currentUser ? auth.currentUser.email.toLowerCase() : null; },
-  enviarLink(email) {
-    return sendSignInLinkToEmail(auth, email, { url: location.origin + location.pathname, handleCodeInApp: true });
+  // El link lo genera Firebase; el correo sale por Resend desde avisos@legalpagare.com
+  // (funcion enviarEnlace del backend). En el emulador la funcion devuelve el link para probar.
+  async enviarLink(email) {
+    const r = (await httpsCallable(fns, 'enviarEnlace')({ email, url: location.origin + '/' })).data;
+    if (r && r.linkEmulador) console.log('[LegalPagare] enlace de acceso (emulador):', r.linkEmulador);
+    return r;
   },
   esLinkDeIngreso() { return isSignInWithEmailLink(auth, location.href); },
   entrarConLink(email) { return signInWithEmailLink(auth, email, location.href); },
@@ -1870,6 +1878,26 @@ async function marcarFirmado(orden, evt) {
     });
 }
 
+// Solo admin: quita la marca de firmado de una operación (por ejemplo, si se tildó por error)
+async function quitarFirmaAdmin(orden) {
+  showModal('✕', '¿Quitar la marca de firmado?',
+    'La operación #' + orden + ' vuelve a figurar como IMPRESA (sin firmar).',
+    async () => {
+      closeModal();
+      showLoading('Quitando la firma...');
+      const r = await api({ action:'unmarkSigned', token:SESSION.token, orden });
+      hideLoading();
+      if (!r.ok) { toast('Error: '+r.error,'err'); return; }
+      const l = ALL_LOTES.find(x => String(x.orden) === String(orden));
+      if (l) { l.fechaFirma = ''; renderTable(ALL_LOTES); }
+      if (CURR_LOTE && String(CURR_LOTE.orden) === String(orden) && CURR_SERIE.length) {
+        CURR_LOTE.fechaFirma = '';
+        renderVista(CURR_LOTE, CURR_SERIE);
+      }
+      toast('Marca de firmado quitada de la operación #' + orden, 'inf');
+    });
+}
+
 function recalcularDesdeLote(lote){
   const esDolar = lote.moneda==='USD';
   const dec     = esDolar?2:0;
@@ -1915,7 +1943,8 @@ function renderVista(lote, serie){
 
   const firmaNotice = !isPend && isSaved
     ? (lote.fechaFirma
-        ? `<span class="imp-notice firm-notice">&#9997; Firmado el ${esc(lote.fechaFirma)}</span>`
+        ? `<span class="imp-notice firm-notice">&#9997; Firmado el ${esc(lote.fechaFirma)}</span>` +
+          (SESSION?.realUser?.esAdmin ? `<button class="vbtn vbtn-reprint" style="font-size:11px" title="Solo administrador" onclick="quitarFirmaAdmin('${esc(lote.orden)}')">&#10005; Quitar firma</button>` : '')
         : `<button class="vbtn vbtn-reprint" title="No se puede deshacer" onclick="marcarFirmado('${esc(lote.orden)}')">&#9997; Marcar como firmado</button>`)
     : '';
 
@@ -2534,6 +2563,8 @@ const API_FB = {
     const r = await llamarFB('marcarFirmada', p, { orden: p.orden });
     return { ...r, fechaFirma: fmtFB(new Date()) };
   },
+  // Solo admin: quita la marca de firmado (antes se borraba la celda Z a mano)
+  async unmarkSigned(p) { return llamarFB('quitarFirma', p, { orden: p.orden }); },
   async hideOp(p) { return llamarFB('ocultarOperacion', p, { orden: p.orden }); },
   async registrarCobro(p) { return llamarFB('registrarCobro', p, { orden: p.orden, pagares: p.pagares }); },
   async addColaborador(p) { return llamarFB('agregarColaborador', p, { emailColab: p.emailColab }); },
@@ -2566,7 +2597,10 @@ const API_FB = {
       vencimiento: p.vencimiento ? new Date(p.vencimiento + 'T00:00:00-03:00') : null
     };
     if (parseInt(p.fila) >= 2) {
-      await FB.actualizar('usuarios', email, datos); // cupoUsado no se toca
+      // Créditos usados: el admin los puede corregir (antes había que tocar la planilla a mano)
+      if (p.cupoUsado !== undefined && p.cupoUsado !== '' && parseInt(p.cupoUsado) >= 0)
+        datos.cupoUsado = parseInt(p.cupoUsado);
+      await FB.actualizar('usuarios', email, datos);
       return { ok:true, accion:'editado' };
     }
     if (await FB.leer('usuarios', email)) return { ok:false, error:'El email ya está registrado' };
@@ -2863,6 +2897,8 @@ function abrirFormNuevo() {
   document.getElementById('abm-email').value = '';
   document.getElementById('abm-nombre').value= '';
   document.getElementById('abm-cupo').value  = '5';
+  document.getElementById('abm-usados').value = '0';
+  document.getElementById('abm-usados').disabled = true; // un usuario nuevo arranca en 0
   fechaSet('abm-venc', '');
   document.getElementById('abm-pro').checked    = false;
   document.getElementById('abm-admin').checked  = false;
@@ -2880,6 +2916,8 @@ function abrirFormEditar(fila) {
   document.getElementById('abm-email').value  = u.email;
   document.getElementById('abm-nombre').value = u.nombre;
   document.getElementById('abm-cupo').value   = u.cupo;
+  document.getElementById('abm-usados').value = u.cupoUsado;
+  document.getElementById('abm-usados').disabled = false;
   fechaSet('abm-venc', u.vencimiento||'');
   document.getElementById('abm-pro').checked    = u.esPro;
   document.getElementById('abm-admin').checked  = u.esAdmin;
@@ -2898,6 +2936,7 @@ async function guardarUsuario() {
   const email  = document.getElementById('abm-email').value.trim();
   const nombre = document.getElementById('abm-nombre').value.trim();
   const cupo   = document.getElementById('abm-cupo').value;
+  const usados = document.getElementById('abm-usados').value;
   const venc   = document.getElementById('abm-venc').value;
   const esPro  = document.getElementById('abm-pro').checked;
   const esAdmin= document.getElementById('abm-admin').checked;
@@ -2905,12 +2944,13 @@ async function guardarUsuario() {
 
   if (!email || !nombre) { toast('Email y nombre son obligatorios','err'); return; }
   if (fechaInvalida('abm-venc')) { toast('La fecha de vencimiento no es válida (dd/mm/aaaa)','err'); return; }
+  if (usados !== '' && !(parseInt(usados) >= 0)) { toast('Los créditos usados deben ser un número igual o mayor que 0','err'); return; }
 
   showLoading('Guardando...');
   const r = await api({
     action: 'saveUsuario', token: SESSION.token,
     fila, email, nombre, cupo, esPro, esAdmin, activo,
-    vencimiento: venc
+    vencimiento: venc, cupoUsado: usados
   });
   hideLoading();
 
